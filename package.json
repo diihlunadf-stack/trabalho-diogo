@@ -1,0 +1,14 @@
+{
+  "name": "mercado-idosos",
+  "private": true,
+  "version": "0.1.0",
+  "workspaces": ["apps/*", "packages/*"],
+  "scripts": {
+    "web": "npm run dev -w @mercado/web",
+    "mobile": "npm run start -w @mercado/mobile",
+    "build:web": "npm run build -w @mercado/web",
+    "typecheck": "npm run typecheck -w @mercado/shared -w @mercado/web -w @mercado/mobile",
+    "test": "npm run test -w @mercado/shared",
+    "deploy:web": "npm run build:web && npx firebase-tools deploy --only hosting,firestore:rules"
+  }
+}

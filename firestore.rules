@@ -1,0 +1,207 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Funcionário = usuário cujo UID existe na coleção "staff" (criada manualmente
+    // no Console do Firebase). Cadastro aberto de e-mail/senha NÃO dá acesso.
+    function isStaff() {
+      return request.auth != null
+        && (exists(/databases/$(database)/documents/staff/$(request.auth.uid))
+            || exists(/databases/$(database)/documents/markets/$(request.auth.uid)));
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isAdmin() {
+      return request.auth != null
+        && exists(/databases/$(database)/documents/admins/$(request.auth.uid));
+    }
+
+    // Mercados cadastrados: leitura pública para o app; escrita/exclusão apenas pelo próprio dono.
+    match /markets/{marketId} {
+      allow read: if true;
+      allow create, update: if isSignedIn() && request.auth.uid == marketId
+        && request.resource.data.keys().hasOnly([
+          'name', 'address', 'phone', 'logoUrl', 'updatedAt',
+          'isActive', 'forceOpen', 'schedule', 'openDays', 'openTime', 'closeTime'])
+        && request.resource.data.name is string && request.resource.data.name.size() >= 2 && request.resource.data.name.size() <= 100
+        && request.resource.data.address is string && request.resource.data.address.size() <= 250
+        && request.resource.data.phone is string && request.resource.data.phone.size() <= 30
+        && request.resource.data.logoUrl is string && request.resource.data.logoUrl.size() <= 150000
+        && (request.resource.data.logoUrl == ''
+            || request.resource.data.logoUrl.matches('^data:image/jpeg;base64,[A-Za-z0-9+/=]+$')
+            || request.resource.data.logoUrl.matches('^https://.*'))
+        && (!('isActive' in request.resource.data) || request.resource.data.isActive is bool)
+        && (!('forceOpen' in request.resource.data) || request.resource.data.forceOpen is bool)
+        && (!('schedule' in request.resource.data) || request.resource.data.schedule is map)
+        && (!('openDays' in request.resource.data) || request.resource.data.openDays is list)
+        && (!('openTime' in request.resource.data) || request.resource.data.openTime is string)
+        && (!('closeTime' in request.resource.data) || request.resource.data.closeTime is string);
+      allow delete: if isSignedIn() && request.auth.uid == marketId;
+    }
+
+    // Ninguém acessa "staff" pelo cliente (só pelo Console).
+    match /staff/{uid} {
+      allow read: if request.auth != null && request.auth.uid == uid;
+      allow write: if false;
+    }
+
+    // Super-admins da plataforma (criados manualmente no Console do Firebase).
+    match /admins/{uid} {
+      allow read: if request.auth != null && request.auth.uid == uid;
+      allow write: if false;
+    }
+
+    // Eventos de uso do site/app para relatórios no /admin.
+    match /analytics_events/{eventId} {
+      allow read: if isAdmin();
+      allow create: if request.resource.data.keys().hasOnly(['event', 'platform', 'path', 'marketId', 'sessionId', 'createdAt'])
+        && request.resource.data.event is string && request.resource.data.event.size() > 0 && request.resource.data.event.size() <= 50
+        && request.resource.data.platform in ['web', 'mobile']
+        && (!('path' in request.resource.data) || (request.resource.data.path is string && request.resource.data.path.size() <= 120))
+        && (!('marketId' in request.resource.data) || request.resource.data.marketId == null || (request.resource.data.marketId is string && request.resource.data.marketId.size() <= 100))
+        && (!('sessionId' in request.resource.data) || (request.resource.data.sessionId is string && request.resource.data.sessionId.size() <= 80))
+        && request.resource.data.createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    // Catálogo: leitura pública, escrita só do mercado.
+    match /products/{productId} {
+      allow read: if true;
+      allow create: if isStaff()
+        && request.resource.data.keys().hasOnly(['name', 'price', 'unit', 'imageUrl', 'available', 'category', 'brand', 'barcode', 'marketId'])
+        && request.resource.data.marketId == request.auth.uid
+        && (!('category' in request.resource.data)
+            || (request.resource.data.category is string && request.resource.data.category.size() <= 30))
+        && (!('brand' in request.resource.data)
+            || request.resource.data.brand == null
+            || (request.resource.data.brand is string && request.resource.data.brand.size() <= 80))
+        && (!('barcode' in request.resource.data)
+            || request.resource.data.barcode == null
+            || (request.resource.data.barcode is string && request.resource.data.barcode.size() <= 50))
+        && request.resource.data.name is string
+        && request.resource.data.name.size() > 0 && request.resource.data.name.size() <= 100
+        && request.resource.data.price is number
+        && request.resource.data.price >= 0 && request.resource.data.price <= 100000
+        && request.resource.data.unit is string && request.resource.data.unit.size() <= 10
+        && request.resource.data.imageUrl is string && request.resource.data.imageUrl.size() <= 150000
+        && (request.resource.data.imageUrl == ''
+            || request.resource.data.imageUrl.matches('^data:image/jpeg;base64,[A-Za-z0-9+/=]+$')
+            || request.resource.data.imageUrl.matches('^https://.*'))
+        && request.resource.data.available is bool;
+      allow update: if isStaff()
+        && resource.data.marketId == request.auth.uid
+        && request.resource.data.marketId == request.auth.uid
+        && request.resource.data.keys().hasOnly(['name', 'price', 'unit', 'imageUrl', 'available', 'category', 'brand', 'barcode', 'marketId'])
+        && request.resource.data.name is string
+        && request.resource.data.name.size() > 0 && request.resource.data.name.size() <= 100
+        && request.resource.data.price is number
+        && request.resource.data.price >= 0 && request.resource.data.price <= 100000
+        && request.resource.data.available is bool;
+      allow delete: if isStaff() && resource.data.marketId == request.auth.uid;
+    }
+
+    match /orders/{orderId} {
+      // Cliente só lê o próprio pedido; mercado só lê os seus próprios pedidos; admin lê todos.
+      allow read: if isAdmin()
+        || (isStaff() && resource.data.marketId == request.auth.uid)
+        || (isSignedIn() && resource.data.customerUid == request.auth.uid);
+
+      allow create: if isSignedIn()
+        && request.resource.data.keys().hasOnly([
+          'customerUid', 'customerName', 'customerPhone', 'deliveryAddress',
+          'items', 'total', 'status', 'createdAt', 'updatedAt', 'listPhoto', 'marketId', 'marketName'])
+        && request.resource.data.customerUid == request.auth.uid
+        && request.resource.data.status == 'aguardando_confirmacao'
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time
+        && request.resource.data.customerName is string
+        && request.resource.data.customerName.size() >= 3 && request.resource.data.customerName.size() <= 100
+        && request.resource.data.customerPhone is string
+        && request.resource.data.customerPhone.matches('^[0-9]{10,13}$')
+        && request.resource.data.deliveryAddress is string
+        && request.resource.data.deliveryAddress.size() >= 5 && request.resource.data.deliveryAddress.size() <= 250
+        && request.resource.data.items is list
+        && request.resource.data.items.size() <= 60
+        && (
+          request.resource.data.items.size() >= 1
+          || ('listPhoto' in request.resource.data
+              && request.resource.data.listPhoto is string
+              && request.resource.data.listPhoto.size() > 30
+              && request.resource.data.listPhoto.size() <= 350000
+              && request.resource.data.listPhoto.matches('^data:image/jpeg;base64,[A-Za-z0-9+/=]+$'))
+        )
+        && (!('listPhoto' in request.resource.data)
+            || (request.resource.data.listPhoto is string
+                && request.resource.data.listPhoto.size() <= 350000
+                && request.resource.data.listPhoto.matches('^data:image/jpeg;base64,[A-Za-z0-9+/=]+$')))
+        && (!('marketId' in request.resource.data)
+            || (request.resource.data.marketId is string && request.resource.data.marketId.size() <= 128))
+        && (!('marketName' in request.resource.data)
+            || (request.resource.data.marketName is string && request.resource.data.marketName.size() <= 100))
+        && request.resource.data.total is number
+        && request.resource.data.total >= 0 && request.resource.data.total <= 100000;
+
+      // Mercado avança as fases ou cancela antes da preparação; cliente também pode cancelar antes da preparação.
+      allow update: if request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt'])
+        && request.resource.data.updatedAt == request.time
+        && (
+          (isStaff() && resource.data.marketId == request.auth.uid && (
+            ({
+              'aguardando_confirmacao': 'preparando',
+              'preparando': 'enviado',
+              'enviado': 'entregue'
+            }[resource.data.status] == request.resource.data.status)
+            || ((resource.data.status == 'aguardando_confirmacao' || resource.data.status == 'preparando')
+                && request.resource.data.status == 'cancelado')
+          ))
+          || (isSignedIn()
+              && resource.data.customerUid == request.auth.uid
+              && resource.data.status == 'aguardando_confirmacao'
+              && request.resource.data.status == 'cancelado')
+        );
+
+      allow delete: if false;
+
+      // Código de verificação: criado junto com o pedido; o cliente só o lê
+      // depois que o mercado confirmou (status diferente de aguardando).
+      match /secrets/{docId} {
+        allow read: if (isStaff() && get(/databases/$(database)/documents/orders/$(orderId)).data.marketId == request.auth.uid)
+          || (isSignedIn()
+              && docId == 'delivery'
+              && get(/databases/$(database)/documents/orders/$(orderId)).data.customerUid == request.auth.uid
+              && get(/databases/$(database)/documents/orders/$(orderId)).data.status != 'aguardando_confirmacao');
+
+        allow create: if isSignedIn()
+          && docId == 'delivery'
+          && request.resource.data.keys().hasOnly(['code'])
+          && request.resource.data.code is string
+          && request.resource.data.code.matches('^[0-9]{4}$')
+          && getAfter(/databases/$(database)/documents/orders/$(orderId)).data.customerUid == request.auth.uid
+          && !exists(/databases/$(database)/documents/orders/$(orderId));
+
+        allow update, delete: if false;
+      }
+    }
+
+    // Endereços salvos do cliente (cada cliente acessa apenas os seus).
+    match /customers/{uid}/addresses/{addressId} {
+      allow read, delete: if isSignedIn() && request.auth.uid == uid;
+      allow create: if isSignedIn() && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(['street', 'number', 'neighborhood', 'complement', 'city', 'createdAt'])
+        && request.resource.data.street is string && request.resource.data.street.size() >= 2 && request.resource.data.street.size() <= 100
+        && request.resource.data.number is string && request.resource.data.number.size() >= 1 && request.resource.data.number.size() <= 20
+        && request.resource.data.neighborhood is string && request.resource.data.neighborhood.size() >= 2 && request.resource.data.neighborhood.size() <= 80
+        && request.resource.data.complement is string && request.resource.data.complement.size() <= 80
+        && request.resource.data.city is string && request.resource.data.city.size() >= 2 && request.resource.data.city.size() <= 80;
+    }
+
+    // Todo o resto é negado.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
